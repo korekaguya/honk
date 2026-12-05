@@ -1,5 +1,5 @@
 use std::any::Any;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use quinn::congestion::{Controller, ControllerFactory, ControllerMetrics};
@@ -132,14 +132,20 @@ impl ControllerFactory for BrutalConfig {
         Box::new(Brutal::new(
             now,
             current_mtu,
-            self.bytes_per_second,
+            Rate::Fixed(self.bytes_per_second),
         ))
     }
 }
 
 #[derive(Clone)]
-struct Brutal {
-    rate: u64,
+enum Rate {
+    Fixed(u64),
+    Negotiated(Arc<OnceLock<u64>>),
+}
+
+#[derive(Clone)]
+pub(crate) struct Brutal {
+    rate: Rate,
     adjusted_rate: Option<u64>,
     rtt: Duration,
     mtu: u16,
@@ -147,7 +153,7 @@ struct Brutal {
 }
 
 impl Brutal {
-    fn new(now: Instant, mtu: u16, rate: u64) -> Self {
+    fn new(now: Instant, mtu: u16, rate: Rate) -> Self {
         Self {
             rate,
             adjusted_rate: None,
@@ -157,16 +163,27 @@ impl Brutal {
         }
     }
 
-    fn set_rtt(&mut self, rtt: &RttEstimator) {
+    pub(crate) fn negotiated(now: Instant, mtu: u16, rate: Arc<OnceLock<u64>>) -> Self {
+        Self::new(now, mtu, Rate::Negotiated(rate))
+    }
+
+    pub(crate) fn set_rtt(&mut self, rtt: &RttEstimator) {
         self.rtt = rtt.get();
     }
 
+    fn base_rate(&self) -> u64 {
+        match &self.rate {
+            Rate::Fixed(rate) => *rate,
+            Rate::Negotiated(rate) => rate.get().copied().unwrap_or(0),
+        }
+    }
+
     fn refresh_rate(&mut self) {
-        self.adjusted_rate = Some(self.delivery.pacing_rate(self.rate));
+        self.adjusted_rate = Some(self.delivery.pacing_rate(self.base_rate()));
     }
 
     fn pacing_rate(&self) -> u64 {
-        self.adjusted_rate.unwrap_or(self.rate)
+        self.adjusted_rate.unwrap_or_else(|| self.base_rate())
     }
 
     fn window_at(&self, rate: u64) -> u64 {

@@ -28,6 +28,7 @@ mod stream;
 
 use metrics::QuicClientConnectionMonitor;
 
+pub(crate) use brutal::Brutal;
 pub use brutal::BrutalConfig;
 pub(crate) use endpoint::{
     MAX_QUIC_GSO_SEGMENTS, clamp_quic_payload_size, endpoint_config_with_mtu,
@@ -297,11 +298,17 @@ pub async fn client_config(
             )),
         })?;
     let mut cfg = ClientConfig::new(Arc::new(crypto));
+    cfg.transport_config(Arc::new(transport_config(&options)?));
+    Ok(cfg)
+}
+
+pub(crate) fn transport_config(options: &QuicClientOptions) -> anyhow::Result<TransportConfig> {
     let mut transport = TransportConfig::default();
     transport
         .congestion_controller_factory(
             options
                 .congestion
+                .clone()
                 .unwrap_or_else(|| congestion_factory(None)),
         )
         .max_concurrent_uni_streams(VarInt::from_u32(4096));
@@ -329,8 +336,7 @@ pub async fn client_config(
     if let Some(ka) = options.keep_alive {
         transport.keep_alive_interval(Some(ka));
     }
-    cfg.transport_config(Arc::new(transport));
-    Ok(cfg)
+    Ok(transport)
 }
 
 pub(crate) fn now_secs() -> u64 {
@@ -406,6 +412,7 @@ pub struct QuicClient<C> {
     /// run QUIC over a salamander-obfuscated socket; when unset the plain
     /// marked socket from [`client_endpoint`] is used.
     endpoint_factory: Option<Arc<dyn Fn(bool) -> io::Result<Endpoint> + Send + Sync>>,
+    transport_factory: Option<Arc<TransportFactory>>,
     /// Advertised `max_udp_payload_size` cap for the default endpoint (see
     /// [`client_endpoint`] for the safe 1252 default).
     mtu: u16,
@@ -413,6 +420,8 @@ pub struct QuicClient<C> {
     state: Arc<Mutex<State<C>>>,
     task_scope: crate::runtime::TaskScope,
 }
+type TransportFactory = dyn Fn() -> anyhow::Result<TransportConfig> + Send + Sync;
+
 #[cfg(test)]
 pub(crate) mod testutil;
 

@@ -5,7 +5,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use anyhow::{Context as _, anyhow};
-use quinn::{ClientConfig, Connection, Endpoint, VarInt};
+use quinn::{ClientConfig, Connection, Endpoint, TransportConfig, VarInt};
 use tokio::sync::Mutex;
 
 use crate::transport_quality::TransportQuality;
@@ -100,6 +100,7 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
             server_name: server_name.into(),
             config,
             endpoint_factory: None,
+            transport_factory: None,
             mtu: 1252,
             flow_control_profiles: Arc::new(AdaptiveFlowProfiles::default()),
             task_scope: crate::runtime::TaskScope::capture(),
@@ -143,6 +144,15 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
         self.endpoint_factory = Some(Arc::new(factory));
         self
     }
+
+    pub(crate) fn with_transport_factory(
+        mut self,
+        factory: impl Fn() -> anyhow::Result<TransportConfig> + Send + Sync + 'static,
+    ) -> Self {
+        self.transport_factory = Some(Arc::new(factory));
+        self
+    }
+
     pub(crate) async fn enable_metrics(&self, quality: Arc<TransportQuality>)
     where
         C: QuicConnState,
@@ -252,7 +262,6 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
 
         let raced = crate::address_race::race_resolved_addrs(&addrs, |server_addr| {
             let ipv6 = server_addr.is_ipv6();
-            let dial_config = self.config.clone();
             let selection = selection.as_ref();
             async move {
                 // Every dial binds a fresh socket, so a redial does not inherit the
@@ -271,10 +280,14 @@ impl<C: Send + Sync + 'static> QuicClient<C> {
                 // Keep retries inside one address job: the shared scheduler
                 // races addresses for this node, never protocol attempts or nodes.
                 for attempt in 1..=3u8 {
+                    let mut dial_config = self.config.clone();
+                    if let Some(factory) = &self.transport_factory {
+                        dial_config.transport_config(Arc::new(factory()?));
+                    }
                     let mut observation = crate::runtime::flow_observation::TransportAttempt::start(
                         Some(server_addr), crate::runtime::flow_observation::ResolutionLocation::Unknown);
                     let connecting = match endpoint.connect_with(
-                        dial_config.clone(),
+                        dial_config,
                         server_addr,
                         &self.server_name,
                     ) {

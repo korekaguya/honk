@@ -12,7 +12,7 @@ fn window_is_twice_rate_times_rtt() {
 
 #[test]
 fn bdp_divides_before_u64_clamp() {
-    let mut brutal = Brutal::new(Instant::now(), 1200, 1_000_000_000_000_000);
+    let mut brutal = Brutal::new(Instant::now(), 1200, Rate::Fixed(1_000_000_000_000_000));
     brutal.rtt = Duration::from_secs(1);
     assert_eq!(brutal.window(), 2_000_000_000_000_000);
 }
@@ -52,7 +52,7 @@ fn delivery_requires_fifty_samples_and_expires_them_after_five_seconds() {
 #[test]
 fn pacer_caps_loss_compensation_and_excludes_untracked_packets() {
     let now = Instant::now();
-    let mut cc = Brutal::new(now, 1200, 1000);
+    let mut cc = Brutal::new(now, 1200, Rate::Fixed(1000));
     for pn in 0..50 {
         cc.on_packet_sent(now, 1200, pn, SpaceId::Data);
         cc.delivery.record(now, pn, true);
